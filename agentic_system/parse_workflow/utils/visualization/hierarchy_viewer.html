@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Concept Hierarchy Viewer</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <style>
+    :root {
+      --bg: #0f1222;
+      --panel: #161a2f;
+      --text: #e6e8f2;
+      --muted: #9aa3b2;
+      --accent: #5b8def;
+      --accent-2: #22c55e;
+      --group: #f59e0b;
+      --node: #60a5fa;
+      --link: #64748b;
+      --highlight: #f97316;
+      --border: #232846;
+    }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    .app { display: grid; grid-template-columns: 320px 1fr 360px; grid-template-rows: auto 1fr; height: 100%; }
+    header { grid-column: 1 / 4; display: flex; gap: 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); background: linear-gradient(180deg, rgba(255,255,255,0.02), transparent); position: sticky; top: 0; z-index: 1; }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; color: var(--text); }
+    header .spacer { flex: 1; }
+    .controls { display: flex; gap: 8px; align-items: center; }
+    input[type="text"] { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; width: 360px; }
+    button { background: var(--accent); color: white; border: none; border-radius: 8px; padding: 8px 10px; cursor: pointer; font-weight: 600; }
+    button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+
+    aside { border-right: 1px solid var(--border); padding: 12px; background: linear-gradient(180deg, rgba(255,255,255,0.02), transparent); overflow: auto; }
+    .legend { display: grid; grid-template-columns: 16px auto; gap: 8px 10px; align-items: center; font-size: 12px; color: var(--muted); }
+    .swatch { width: 12px; height: 12px; border-radius: 50%; }
+    .swatch.group { background: var(--group); }
+    .swatch.node { background: var(--node); }
+    .swatch.link { background: var(--link); border-radius: 2px; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .divider { height: 1px; background: var(--border); margin: 12px 0; }
+
+    main { position: relative; overflow: hidden; }
+    svg { width: 100%; height: 100%; display: block; background: radial-gradient(1000px 600px at 20% -10%, rgba(91,141,239,0.08), transparent 60%), radial-gradient(1000px 600px at 80% 110%, rgba(34,197,94,0.08), transparent 60%); }
+    .link { fill: none; stroke: var(--link); stroke-opacity: 0.7; stroke-width: 1.4px; }
+    .node circle { stroke: var(--bg); stroke-width: 2px; }
+    .node text { font-size: 12px; fill: var(--text); paint-order: stroke; stroke: rgba(15,18,34,0.6); stroke-width: 3px; stroke-linejoin: round; }
+    .node.group circle { fill: var(--group); }
+    .node.leaf circle { fill: var(--node); }
+    .node .badge { font-size: 10px; fill: var(--muted); }
+    .node:hover circle { filter: drop-shadow(0 2px 4px rgba(0,0,0,0.35)); }
+
+    .details { border-left: 1px solid var(--border); background: linear-gradient(180deg, rgba(255,255,255,0.02), transparent); padding: 12px; overflow: auto; }
+    .details h2 { font-size: 14px; margin: 0 0 8px; }
+    .kv { font-size: 12px; color: var(--muted); }
+    .rel { margin: 8px 0; padding: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+    .rel strong { color: var(--text); }
+    .pill { display: inline-block; padding: 2px 6px; font-size: 11px; border-radius: 999px; background: #1f243f; color: var(--muted); margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Concept Hierarchy Viewer</h1>
+      <div class="spacer"></div>
+      <div class="controls">
+        <input id="src" type="text" placeholder="Path or URL to concept_hierarchy.json" />
+        <button id="loadBtn">Load</button>
+        <button id="resetBtn" class="secondary">Reset Zoom</button>
+        <input id="fileInput" type="file" accept="application/json" />
+      </div>
+    </header>
+
+    <aside>
+      <div class="legend">
+        <div class="swatch group"></div><div>Group</div>
+        <div class="swatch node"></div><div>Concept Node</div>
+        <div class="swatch link"></div><div>Hierarchy link</div>
+      </div>
+      <div class="divider"></div>
+      <div class="hint">Tip: Pan (drag background), Zoom (wheel / trackpad), Click group to see relations.</div>
+    </aside>
+
+    <main>
+      <svg id="viz"></svg>
+    </main>
+
+    <section class="details" id="details">
+      <h2>Details</h2>
+      <div class="kv" id="doc"></div>
+      <div class="divider"></div>
+      <div id="groupDetails"></div>
+    </section>
+  </div>
+
+  <script>
+    const svg = d3.select('#viz');
+    const g = svg.append('g');
+    const linkLayer = g.append('g').attr('class', 'links');
+    const nodeLayer = g.append('g').attr('class', 'nodes');
+
+    const zoom = d3.zoom().scaleExtent([0.2, 2.5]).on('zoom', (ev) => g.attr('transform', ev.transform));
+    svg.call(zoom);
+
+    const params = new URLSearchParams(location.search);
+    const urlSrc = params.get('src');
+    const defaultPath = '../results/concept_hierarchy.json';
+    document.getElementById('src').value = urlSrc || defaultPath;
+
+    document.getElementById('loadBtn').addEventListener('click', () => {
+      const p = document.getElementById('src').value.trim();
+      if (p) loadData(p);
+    });
+    document.getElementById('resetBtn').addEventListener('click', () => {
+      svg.transition().duration(350).call(zoom.transform, d3.zoomIdentity);
+    });
+    document.getElementById('fileInput').addEventListener('change', async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const txt = await f.text();
+      const data = JSON.parse(txt);
+      render(data);
+    });
+
+    // Try initial load; if blocked (file://) fallback to nothing (user can use file picker)
+    loadData(document.getElementById('src').value).catch(() => {});
+
+    async function loadData(path) {
+      const res = await fetch(path);
+      if (!res.ok) throw new Error('Failed to fetch: ' + res.status);
+      const data = await res.json();
+      render(data);
+    }
+
+    function buildTree(h) {
+      // Build group map
+      const groups = new Map();
+      (h.groups || []).forEach(g => groups.set(g.id, g));
+
+      const seen = new Set();
+      function expandGroup(gid) {
+        if (!groups.has(gid)) return { name: gid, type: 'group-missing', children: [] };
+        if (seen.has(gid)) return { name: gid, type: 'group-cycle', children: [] };
+        seen.add(gid);
+        const g = groups.get(gid);
+        const children = [];
+        for (const m of (g.members || [])) {
+          if (m.kind === 'group') {
+            const child = expandGroup(m.ref);
+            // prefer the label known in the group list
+            child.name = groups.get(m.ref)?.label || m.group_label || m.ref;
+            child.type = 'group';
+            children.push(child);
+          } else if (m.kind === 'node') {
+            const label = m.label || m.node?.label || m.ref;
+            children.push({ name: label, id: m.ref, type: 'node', data: m.node || null });
+          }
+        }
+        const name = g.label || gid;
+        return { name, id: gid, type: 'group', data: g, children };
+      }
+
+      return expandGroup(h.root_group);
+    }
+
+    function render(h) {
+      // Clear
+      linkLayer.selectAll('*').remove();
+      nodeLayer.selectAll('*').remove();
+
+      // Doc info
+      document.getElementById('doc').textContent = h.doc_id ? `doc_id: ${h.doc_id}` : '';
+      document.getElementById('groupDetails').innerHTML = '';
+
+      const rootData = buildTree(h);
+      const root = d3.hierarchy(rootData);
+      root.x0 = 0; root.y0 = 0;
+
+      const width = svg.node().clientWidth || 1200;
+      const height = svg.node().clientHeight || 800;
+
+      const treeLayout = d3.tree().nodeSize([24, 180]);
+      treeLayout(root);
+
+      // Fit into viewport
+      const xExtent = d3.extent(root.descendants(), d => d.x);
+      const yExtent = d3.extent(root.descendants(), d => d.y);
+      const contentWidth = (yExtent[1] - yExtent[0]) + 200;
+      const contentHeight = (xExtent[1] - xExtent[0]) + 200;
+      const scale = Math.min(width / contentWidth, height / contentHeight, 1.2);
+      const tx = (width - (yExtent[1] + yExtent[0])) / 2;
+      const ty = (height - (xExtent[1] + xExtent[0])) / 2;
+      svg.call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
+
+      // Links
+      const link = linkLayer.selectAll('path')
+        .data(root.links())
+        .join('path')
+        .attr('class', 'link')
+        .attr('d', d3.linkHorizontal().x(d => d.y).y(d => d.x));
+
+      // Nodes
+      const node = nodeLayer.selectAll('g')
+        .data(root.descendants())
+        .join('g')
+        .attr('class', d => `node ${d.data.type === 'group' ? 'group' : 'leaf'}`)
+        .attr('transform', d => `translate(${d.y},${d.x})`)
+        .style('cursor', d => d.data.type === 'group' ? 'pointer' : 'default')
+        .on('click', (ev, d) => {
+          if (d.data.type === 'group') showGroupDetails(h, d.data.data);
+        });
+
+      node.append('circle').attr('r', 8);
+      node.append('text')
+        .attr('dy', '0.32em')
+        .attr('x', d => d.children ? -12 : 12)
+        .attr('text-anchor', d => d.children ? 'end' : 'start')
+        .text(d => d.data.name);
+
+      node.append('text')
+        .attr('class', 'badge')
+        .attr('dy', '1.6em')
+        .attr('x', 12)
+        .text(d => d.data.type === 'group' && d.data.data?.group_relation ? `group_relation: ${d.data.data.group_relation}` : '');
+    }
+
+    function showGroupDetails(h, group) {
+      if (!group) return;
+      const el = document.getElementById('groupDetails');
+      const title = group.label || group.id;
+      const rels = group.relations || [];
+      const members = group.members || [];
+
+      const mcount = members.length;
+      const rcount = rels.length;
+      let html = '';
+      html += `<h2>${escapeHtml(title)}</h2>`;
+      html += `<div class="kv">id: ${escapeHtml(group.id || '')}</div>`;
+      if (group.group_relation) html += `<div class="kv">group_relation: <span class="pill">${escapeHtml(group.group_relation)}</span></div>`;
+      html += `<div class="kv">members: ${mcount}</div>`;
+      html += `<div class="kv">relations: ${rcount}</div>`;
+      html += `<div class="divider"></div>`;
+
+      if (rcount > 0) {
+        html += `<div class="kv">Relations</div>`;
+        for (const r of rels) {
+          const relName = r.relation || r.rel || '';
+          const source = r.source_label || r.source || '';
+          const target = r.target_label || r.target || '';
+          const mod = r.modality ? `<span class=\"pill\">${escapeHtml(r.modality)}</span>` : '';
+          const pol = r.polarity ? `<span class=\"pill\">${escapeHtml(r.polarity)}</span>` : '';
+          const sig = (typeof r.significance === 'number') ? `<span class=\"pill\">sig:${r.significance}</span>` : '';
+          html += `<div class="rel"><strong>${escapeHtml(source)}</strong> — <strong>${escapeHtml(relName)}</strong> → <strong>${escapeHtml(target)}</strong><div>${mod}${pol}${sig}</div></div>`;
+        }
+      }
+
+      el.innerHTML = html;
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"]+/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    }
+  </script>
+</body>
+</html>

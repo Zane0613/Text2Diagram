@@ -1,0 +1,269 @@
+import json
+from typing import Any, Dict, List, Optional
+
+from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.language_models import BaseChatModel
+
+from core.base_agent import BaseAgent
+from agentic_system.layout_workflow.prompts.layout_design_knowledge import LAYOUT_DESIGN_KNOWLEDGE
+from agentic_system.layout_workflow.prompts.layout_design_principle import LAYOUT_DESIGN_PRINCIPLE
+from agentic_system.layout_workflow.prompts.layout_spec_prompt import LAYOUT_SPEC_TASK
+from agentic_system.layout_workflow.state import WorkflowState
+
+
+class LayoutSpecAgent(BaseAgent):
+    """
+    LayoutSpecAgent - Design Specification Generator
+
+    Analyzes the concept hierarchy and generates a design Specification
+    containing chart type selection, color palette, visual hierarchy,
+    and Layout strategies.
+    """
+
+    def __init__(
+        self,
+        model: BaseChatModel,
+        tools: Optional[List[Any]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Initialize LayoutSpecAgent.
+
+        Args:
+            model: LLM instance for agent operations
+            tools: Optional list of tools (not used in this agent)
+            **kwargs: Additional arguments passed to BaseAgent
+        """
+        super().__init__(
+            model=model,
+            tools=tools,
+            **kwargs
+        )
+
+        # Load prompt components
+        self.style_design_knowledge = LAYOUT_DESIGN_KNOWLEDGE
+        self.design_principles = LAYOUT_DESIGN_PRINCIPLE
+        self.task_prompt = LAYOUT_SPEC_TASK
+
+        print("[LayoutSpecAgent] Initialized")
+        print("[LayoutSpecAgent] - Loaded LayoutDesignKnowledge")
+        print("[LayoutSpecAgent] - Loaded LayoutDesignPrinciples")
+        print("[LayoutSpecAgent] - Loaded LayoutSpec_task")
+
+    def _prepare_messages(self, state: WorkflowState) -> List:
+        """
+        Prepare the message list for LLM invocation.
+
+        Args:
+            state: Current workflow state
+
+        Returns:
+            List of messages for LLM
+        """
+        hierarchy_json = json.dumps(state.hierarchy, indent=2, ensure_ascii=False)
+
+        # Replace placeholders in task_prompt with actual data
+        task_prompt_filled = self.task_prompt.replace(
+            "{specification_data}", hierarchy_json
+        ).replace(
+            "{input_text}", state.input_text
+        )
+
+        # Use the filled task_prompt directly as human message
+        human_message_content = task_prompt_filled
+
+        # Combine all prompt components for the human message
+        human_message_content = f"""
+        {self.style_design_knowledge}
+
+        {self.design_principles}
+
+        {task_prompt_filled}
+        """
+
+        messages = [
+            SystemMessage(content=""),
+            HumanMessage(content=human_message_content)
+        ]
+
+        return messages
+
+    def _parse_specification(self, llm_output: str) -> Dict[str, Any]:
+        """
+        Parse LLM output into Specification JSON.
+
+        Args:
+            llm_output: Raw LLM output string
+
+        Returns:
+            Parsed Specification dictionary
+        """
+        # Remove possible code block markers
+        output = llm_output.strip()
+        if output.startswith("```"):
+            lines = output.split("\n")
+            start_idx = 1
+            if lines[0].strip().lower() in ["```json", "```"]:
+                start_idx = 1
+
+            end_idx = len(lines) - 1
+            for i in range(len(lines) - 1, -1, -1):
+                if lines[i].strip().startswith("```"):
+                    end_idx = i
+                    break
+
+            output = "\n".join(lines[start_idx:end_idx])
+
+        # Parse JSON
+        try:
+            specification = json.loads(output)
+            print(f"[LayoutSpecAgent] Specification parsed successfully")
+            return specification
+        except json.JSONDecodeError as e:
+            print(f"[LayoutSpecAgent] Warning: JSON parse failed: {e}")
+            return {"error": "JSON parsing failed", "raw_output": output}
+
+    def run(self, state: WorkflowState) -> WorkflowState:
+        """
+        Run the LayoutSpecAgent to generate a design Specification.
+
+        Args:
+            state: Current workflow state with hierarchy data
+
+        Returns:
+            Updated workflow state with specification
+        """
+        print("[LayoutSpecAgent] Starting Specification generation...")
+
+        # Prepare messages
+        messages = self._prepare_messages(state)
+        print(f"[LayoutSpecAgent] Prepared {len(messages)} messages")
+
+        # Invoke LLM
+        print("[LayoutSpecAgent] Invoking LLM...")
+        llm_output = self._model.invoke(messages).content.strip()
+
+        # Parse Specification
+        specification = self._parse_specification(llm_output)
+
+        # Update state
+        state.update_stage("specification", specification)
+        print("[LayoutSpecAgent] Specification generation completed")
+
+        return state
+
+
+def test_Layout_spec_agent():
+    """Test LayoutSpecAgent functionality"""
+    import os
+    import sys
+    from pathlib import Path
+
+    # Add project root to path
+    project_root = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(project_root))
+
+    from core.llm_factory import LLMFactory
+    from agentic_system.layout_workflow.state import WorkflowState
+
+    print("=" * 80)
+    print("LayoutSpecAgent Functionality Test")
+    print("=" * 80)
+
+    print("\n[Description]")
+    print("LayoutSpecAgent generates a design Specification from concept hierarchy.")
+    print("- Input: concept_hierarchy_svg.json (with icons)")
+    print("- Output: Specification.json (design decisions)")
+
+    # 1. Create LLM
+    print("\n" + "=" * 80)
+    print("[Step 1/5] Creating LLM instance")
+    print("=" * 80)
+    llm = LLMFactory.create(
+        model="qwen3-vl-plus",
+        model_provider="openai",
+        base_url="https://apis.iflow.cn/v1/chat/completions",
+        api_key="sk-7c5c6b2de55d5234edafb61f63d9fbd6",
+    )
+    print("LLM created successfully")
+
+    # 2. Load test data
+    print("\n" + "=" * 80)
+    print("[Step 2/5] Loading input data")
+    print("=" * 80)
+    hierarchy_path = "results/concept_hierarchy_svg.json"
+    if not os.path.exists(hierarchy_path):
+        hierarchy_path = "results/concept_hierarchy.json"
+        print("Warning: concept_hierarchy_svg.json not found, using concept_hierarchy.json")
+
+    if not os.path.exists(hierarchy_path):
+        print(f"Error: Test data not found: {hierarchy_path}")
+        return
+
+    with open(hierarchy_path, "r", encoding="utf-8") as f:
+        hierarchy_data = json.load(f)
+
+    print(f"Loaded: {hierarchy_path}")
+    print(f"  - Groups: {len(hierarchy_data.get('groups', []))}")
+
+    # Load input text if available
+    input_text = ""
+    input_text_path = "results/input_text.txt"
+    if os.path.exists(input_text_path):
+        with open(input_text_path, "r", encoding="utf-8") as f:
+            input_text = f.read()
+        print(f"  - Input text loaded ({len(input_text)} chars)")
+
+    # 3. Create Agent
+    print("\n" + "=" * 80)
+    print("[Step 3/5] Creating LayoutSpecAgent")
+    print("=" * 80)
+    agent = LayoutSpecAgent(model=llm)
+    print("Agent created")
+
+    # 4. Prepare state
+    print("\n" + "=" * 80)
+    print("[Step 4/5] Preparing WorkflowState")
+    print("=" * 80)
+    state = WorkflowState(
+        hierarchy=hierarchy_data,
+        input_text=input_text
+    )
+    print("State prepared")
+
+    # 5. Run Agent
+    print("\n" + "=" * 80)
+    print("[Step 5/5] Running Agent")
+    print("=" * 80)
+    print("Generating Specification... (this may take 10-30 seconds)")
+
+    result_state = agent.run(state)
+
+    # Save Specification to file (only when running standalone)
+    specification = result_state.specification
+    output_path = "results/layout_specification.json"
+    with open(output_path, 'w', encoding='utf-8') as f:
+        json.dump(specification, f, indent=2, ensure_ascii=False)
+    print(f"\nSpecification saved to: {output_path}")
+
+    # Display summary
+    print("\n" + "=" * 80)
+    print("[Test Summary]")
+    print("=" * 80)
+    print("LayoutSpecAgent test completed!")
+    print(f"  - Output: {output_path}")
+    if isinstance(specification, dict) and 'error' not in specification:
+        print(f"  - Specification keys: {list(specification.keys())}")
+    print("=" * 80)
+
+
+if __name__ == "__main__":
+    # python -m agentic_system.layout_workflow.layout_spec_agent
+    import logging
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+
+    test_Layout_spec_agent()

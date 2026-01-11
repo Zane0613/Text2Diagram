@@ -1,0 +1,19 @@
+# Global application configuration (OmegaConf)
+# Default values only; no environment interpolation or API keys included.
+
+defaults:
+  - default
+  - _self_
+
+debug: true
+log_level: DEBUG
+
+llm:
+  provider: openai
+  model_name: glm-4.6
+  base_url: https://apis.iflow.cn/v1/chat/completions
+  api_key: ${oc.env:IFLOW_API_KEY}
+
+data_dir: ./results/test
+data_load_dir: ./results/test
+data_save_dir: ./results/test
